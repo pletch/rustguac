@@ -7,6 +7,7 @@ mod doc_anchors;
 mod drive;
 mod entry_protocols;
 mod folder_move;
+mod frame_stats;
 mod guacd;
 mod i18n;
 mod import;
@@ -1771,6 +1772,14 @@ async fn run_server(config: Config, database: Db) {
             put(api::put_session_thumbnail).get(api::get_session_thumbnail),
         )
         .route("/api/sessions/{id}/shadow", post(api::shadow_session))
+        .route(
+            "/api/sessions/{id}/diagnostic",
+            post(api::post_session_diagnostic),
+        )
+        .route(
+            "/api/sessions/{id}/frame-stats",
+            get(api::get_session_frame_stats),
+        )
         .route(
             "/api/vdi/containers/{name}/thumbnail",
             get(api::get_vdi_container_thumbnail),
