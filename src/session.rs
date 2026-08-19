@@ -552,6 +552,10 @@ pub struct Session {
     pub printing_enabled: bool,
     /// Browser delivery method, set only when printer redirection is enabled.
     pub printing_method: Option<crate::config::RdpPrintingMethod>,
+    /// Live frame timing for this session, shared with its WebSocket proxy.
+    /// Held as an `Arc` so the proxy can record into it without holding the
+    /// session lock on every chunk.
+    pub frame_stats: Arc<crate::frame_stats::FrameStats>,
 }
 
 /// A short-lived viewer token issued by an admin to shadow an active session.
@@ -2303,6 +2307,7 @@ impl SessionManager {
             file_manager_enabled,
             printing_enabled,
             printing_method,
+            frame_stats: Arc::new(crate::frame_stats::FrameStats::new()),
         };
 
         let info = session.info();
@@ -2656,6 +2661,14 @@ impl SessionManager {
     }
 
     /// Get session type and container metadata for a session (used for VDI cleanup).
+    /// Live frame telemetry for a session, if it still exists.
+    pub async fn frame_stats(&self, id: Uuid) -> Option<Arc<crate::frame_stats::FrameStats>> {
+        let sessions = self.sessions.read().await;
+        let session = sessions.get(&id)?;
+        let session = session.lock().await;
+        Some(session.frame_stats.clone())
+    }
+
     pub async fn get_vdi_info(
         &self,
         id: Uuid,
@@ -3847,6 +3860,7 @@ mod tests {
             file_manager_enabled: true,
             printing_enabled: false,
             printing_method: None,
+            frame_stats: Arc::new(crate::frame_stats::FrameStats::new()),
         }
     }
 
