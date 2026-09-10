@@ -10,6 +10,8 @@ mod entry_protocols;
 mod folder_move;
 mod frame_stats;
 mod guacd;
+mod h264_rewrite;
+mod h264_sps;
 mod i18n;
 mod import;
 mod migrate;
