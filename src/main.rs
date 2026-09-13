@@ -9,6 +9,8 @@ mod entry_protocols;
 mod folder_move;
 mod frame_stats;
 mod guacd;
+mod h264_aux_drop;
+mod h264_refs;
 mod h264_rewrite;
 mod h264_sps;
 mod import;
