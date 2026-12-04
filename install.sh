@@ -247,7 +247,10 @@ build_guacd
 build_rustguac() {
     info "Building rustguac..."
     cd "$SCRIPT_DIR"
-    sudo -u "$REAL_USER" "$CARGO_BIN" build --release
+    # sudo drops CARGO_BUILD_JOBS from the environment, so pass it as a flag.
+    # A host short on memory needs CARGO_BUILD_JOBS=1.
+    sudo -u "$REAL_USER" "$CARGO_BIN" build --release \
+        ${CARGO_BUILD_JOBS:+--jobs "$CARGO_BUILD_JOBS"}
     info "rustguac built."
 }
 
