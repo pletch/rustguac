@@ -878,11 +878,27 @@ refusing is possible.
 textures *without* the colour conversion. Anything that only adds zero-copy
 will land on RGB again and will not help: `importExternalTexture()` and
 `copyExternalImageToTexture()` both apply the YUV to RGB transform by
-definition, and for a packed auxiliary view the 4:2:0 chroma upsampling inside
-that transform is irreversible -- adjacent chroma samples there belong to
-unrelated pixels. Re-tagging the frame's `colorSpace` with the identity matrix
-does not rescue it for the same reason, and cannot be done to a decoded frame
-anyway. If raw planar GPU access ever ships, the combine becomes a shader pass
+definition.
+
+**That transform is not irreversible in principle, and was measured to be in
+practice.** Dawn lowers `textureLoad()` on a multi-plane `texture_external` to
+a nearest-texel load of each plane, then an affine matrix with no clamp, so on
+that path an inverse matrix in the shader recovers the exact codes and AVC444
+could combine with no read-back at all. Measured 2026-12-10 on Chrome 158,
+Windows, NVIDIA Ampere, hardware NV12 frames: **Chrome does not take that
+path.** Every value read back was clamped to 0-1 and sat on the 1/255 grid,
+so the frame had been converted to RGBA8 before WebGPU saw it, and exact
+recovery was 0.04%. A `VideoDecoderConfig.colorSpace` override changed the
+matrix but not the clamp. An `rgb` identity override was dropped on hardware
+frames and, on software ones, recovered luma exactly and chroma not at all,
+which shows that the conversion also filters chroma. The import itself was
+cheap (0.1ms main thread, 1.8ms GPU for a combine-shaped pass at 4.9MP,
+against 10.5ms in `copyTo()`): the obstacle is precision, not cost. The probe
+that measured this is in `tests/webgpu-probe/` (stream generator, page script,
+and a self-test of its analysis); it checks for clamping (values
+outside 0-1), RGBA8 quantization and exact code recovery, so re-run the same
+three checks on a new Chrome before believing this has changed. If raw planar
+GPU access ever ships, the combine becomes a shader pass
 over textures that never leave the GPU and AVC444 stops being expensive rather
 than merely avoidable. A native client escapes today only because it can bind
 the decoder's `ID3D11Texture2D` directly, which no Web API exposes.
