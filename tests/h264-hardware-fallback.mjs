@@ -31,11 +31,12 @@ const source = await readFile(join(root, 'static/guac/H264Decoder.js'), 'utf8');
  * with no hardware decoder: a configuration asking for one is accepted and
  * then fails asynchronously, exactly as it does in the field.
  */
-function mounted({ refuseHardware = true } = {}) {
+function mounted({ refuseHardware = true, refuseAll = false } = {}) {
 
     const configures = [];
     const errors = [];
-    let sink = null;
+    /* Timestamps given to each decoder built, in order, one list apiece. */
+    const submitted = [];
 
     const canvas = () => ({
         getContext : () => ({ drawImage() {}, clearRect() {},
@@ -51,22 +52,40 @@ function mounted({ refuseHardware = true } = {}) {
         URLSearchParams, Math, Object,
         EncodedVideoChunk : class { constructor(o) { Object.assign(this, o); } },
         VideoDecoder : class {
-            constructor(init) { this.state = 'unconfigured'; sink = init; }
+            constructor(init) { this.state = 'unconfigured';
+                                this.sink = init;
+                                this.given = [];
+                                submitted.push(this.given); }
             configure(cfg) {
                 configures.push(cfg);
                 this.state = 'configured';
                 /* Chrome accepts the call and reports the refusal through the
                  * error callback, which is what makes this hard to see. */
-                if (refuseHardware
-                        && cfg.hardwareAcceleration === 'prefer-hardware')
+                this.refused = refuseAll || (refuseHardware
+                        && cfg.hardwareAcceleration === 'prefer-hardware');
+                if (this.refused)
                     setTimeout(() => {
                         this.state = 'closed';
-                        sink.error(new Error('Unsupported configuration. Check '
+                        this.sink.error(new Error('Unsupported configuration. Check '
                                 + 'isConfigSupported() prior to calling '
                                 + 'configure().'));
                     }, 0);
             }
-            decode() {}
+            /* A fresh decoder rejects a delta, and an accepted configuration
+             * returns a picture for each unit. A refused one returns none. */
+            decode(chunk) {
+                if (!this.given.length && chunk.type !== 'key')
+                    throw new Error('A key frame is required');
+                this.given.push(chunk.timestamp);
+                if (!this.refused)
+                    setTimeout(() => {
+                        if (this.state === 'configured')
+                            this.sink.output({ timestamp: chunk.timestamp,
+                                    displayWidth: 1500, displayHeight: 831,
+                                    codedWidth: 1500, codedHeight: 831,
+                                    close() {} });
+                    }, 0);
+            }
             close() { this.state = 'closed'; }
             reset() {}
         }
@@ -78,7 +97,7 @@ function mounted({ refuseHardware = true } = {}) {
     const display = { getWidth: () => 1500, getHeight: () => 831 };
     const decoder = new sandbox.Guacamole.H264Decoder(display);
 
-    return { decoder, configures, errors, sandbox };
+    return { decoder, configures, errors, submitted, sandbox };
 }
 
 /* An Annex B access unit: SPS, PPS, then an IDR slice. Enough for the codec
@@ -112,10 +131,8 @@ await test('a refusal is answered by configuring without the hint', async () => 
     m.decoder.decode(null, 0, 0, 1500, 831, keyframe, true, null, () => {}, 0, false);
     assert.equal(m.configures[0].hardwareAcceleration, 'prefer-hardware');
 
+    /* Without a further frame, since an idle desktop does not send one. */
     await sleep(20);
-
-    /* The rebuild happens on the next frame, as it does for any decoder error. */
-    m.decoder.decode(null, 0, 0, 1500, 831, keyframe, true, null, () => {}, 0, false);
 
     assert.equal(m.configures.length, 2, 'it must try again at all');
     assert.equal(m.configures[1].hardwareAcceleration, undefined,
@@ -154,6 +171,60 @@ await test('a frame is never stranded by the refusal', async () => {
                 () => released++, 0, false);
     await sleep(20);
     assert.ok(released >= 3, `only ${released} of 3 tasks were released`);
+});
+
+/* A layer that counts what is painted on it. */
+const layer = () => {
+    const l = { painted: 0 };
+    l.getCanvas = () => ({ width: 1500, height: 831,
+            getContext: () => ({ drawImage() { l.painted++; } }) });
+    return l;
+};
+
+await test('the picture sent before the refusal is painted after it', async () => {
+    /* One keyframe and then nothing, which is what an idle desktop sends. */
+    const m = mounted();
+    const l = layer();
+    let token = null;
+    token = m.decoder.decode(l, 0, 0, 1500, 831, keyframe, true, null,
+            () => m.decoder.drawDecoded(token), 0, false);
+    await sleep(20);
+    assert.equal(l.painted, 1, 'the only keyframe was lost with the refusal');
+});
+
+await test('deltas sent before the refusal follow their keyframe, in order', async () => {
+    const m = mounted();
+    let released = 0;
+    for (let i = 0; i < 4; i++)
+        m.decoder.decode(null, 0, 0, 1500, 831, keyframe, i === 0, null,
+                () => released++, 0, false);
+    await sleep(20);
+    assert.equal(m.submitted.length, 2);
+    assert.equal(m.submitted[0].length, 4);
+    assert.deepEqual([...m.submitted[1]], [...m.submitted[0]]);
+    assert.equal(released, 4, 'each task must be released exactly once');
+
+    /* And the stream carries on, rather than waiting for another keyframe. */
+    assert.notEqual(m.decoder.decode(null, 0, 0, 1500, 831, keyframe, false,
+            null, () => {}, 0, false), null);
+});
+
+await test('nothing is resubmitted once a picture has been produced', async () => {
+    const m = mounted({ refuseHardware: false });
+    m.decoder.decode(null, 0, 0, 1500, 831, keyframe, true, null, () => {}, 0, false);
+    await sleep(20);
+    assert.equal(m.submitted.length, 1);
+    assert.equal(m.submitted[0].length, 1);
+});
+
+await test('a browser refusing both configurations is not retried in a loop', async () => {
+    const m = mounted({ refuseAll: true });
+    let released = 0;
+    m.decoder.decode(null, 0, 0, 1500, 831, keyframe, true, null,
+            () => released++, 0, false);
+    await sleep(50);
+    assert.equal(m.configures.length, 2);
+    assert.equal(released, 1, 'the display queue must still be released');
 });
 
 console.log(failures ? `\n${failures} failure(s)` : '\nall passed');

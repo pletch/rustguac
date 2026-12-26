@@ -50,6 +50,37 @@ Guacamole.H264Decoder = function H264Decoder(display) {
     var hardwareRefused = false;
 
     /**
+     * Every access unit submitted since the current decoder was configured,
+     * in order, until that decoder first produces a picture. Null when there
+     * is nothing to be gained by retaining them: the configuration has been
+     * proven, or it did not ask for hardware and so cannot be refused for it.
+     *
+     * A refusal arrives asynchronously, after the keyframe that opened the
+     * stream has already been submitted, and the server may not send another
+     * for minutes. See resubmitUnproven().
+     *
+     * Kept apart from pendingFrames because a frame abandoned by its watchdog
+     * leaves that map while later frames still refer to it. The data is held
+     * beside each chunk because the replacement decoder's codec string is read
+     * from the SPS in the first of them.
+     *
+     * @private
+     * @type {?Array.<{chunk: !EncodedVideoChunk, data: !ArrayBuffer}>}
+     */
+    var unproven = null;
+
+    /**
+     * The most access units retained in unproven. A refusal takes
+     * milliseconds, so this is only reached by a decoder that accepts its
+     * configuration and then never produces anything.
+     *
+     * @private
+     * @constant
+     * @type {number}
+     */
+    var MAX_UNPROVEN = 120;
+
+    /**
      * The codec string most recently configured, so that a change is logged
      * once rather than on every decoder rebuild.
      *
@@ -3310,6 +3341,41 @@ Guacamole.H264Decoder = function H264Decoder(display) {
     }
 
     /**
+     * Builds a decoder to replace one whose configuration was refused, and
+     * submits to it everything the refused one was given. That decoder never
+     * produced a picture, so nothing has been drawn and nothing is repeated:
+     * each frame keeps its token, its place in the display queue and its
+     * watchdog, and merely arrives later.
+     *
+     * @private
+     * @param {number} width - Expected frame width.
+     * @param {number} height - Expected frame height.
+     * @returns {boolean}
+     *     Whether the access units were resubmitted. If not, the stream can
+     *     only resume at the next keyframe.
+     */
+    function resubmitUnproven(width, height) {
+
+        var units = unproven;
+        unproven = null;
+
+        if (!units || !units.length)
+            return false;
+
+        try {
+            ensureDecoder(width, height, units[0].data);
+            for (var i = 0; i < units.length; i++)
+                decoder.decode(units[i].chunk);
+            return true;
+        } catch (e) {
+            console.error('[rustguac] H.264: could not resubmit after'
+                    + ' fallback:', e.message);
+            return false;
+        }
+
+    }
+
+    /**
      * Initialise the VideoDecoder if not already done.
      *
      * @private
@@ -3349,6 +3415,9 @@ Guacamole.H264Decoder = function H264Decoder(display) {
         decoder = new VideoDecoder({
 
             output: function(frame) {
+
+                /* The configuration works, so nothing need be resubmitted */
+                unproven = null;
 
                 var frameState = null;
                 var canvas = null;
@@ -3604,6 +3673,15 @@ Guacamole.H264Decoder = function H264Decoder(display) {
                             + 'the difference between a picture and a black '
                             + 'screen, and it is much slower than the path '
                             + 'this feature was built for.', true);
+
+                    /* The keyframe is among what the refused decoder was
+                     * given, so hand it all to the replacement now. Waiting
+                     * for the next one instead leaves the screen blank for as
+                     * long as the server has no reason to send it, which on an
+                     * idle desktop is indefinitely. */
+                    configured = false;
+                    if (resubmitUnproven(width, height))
+                        return;
                 }
 
                 else
@@ -3617,6 +3695,7 @@ Guacamole.H264Decoder = function H264Decoder(display) {
                  * a fresh decoder can produce a picture at all. */
                 configured = false;
                 needsKeyFrame = true;
+                unproven = null;
 
                 /* A VideoDecoder error is terminal for everything queued on
                  * it: those frames will never reach the output callback. Each
@@ -3666,6 +3745,7 @@ Guacamole.H264Decoder = function H264Decoder(display) {
         decoder.configure(config);
 
         configured = true;
+        unproven = hardwareRefused ? null : [];
 
     }
 
@@ -3842,6 +3922,13 @@ Guacamole.H264Decoder = function H264Decoder(display) {
             }, DECODE_WATCHDOG_MS);
 
             decoder.decode(chunk);
+
+            /* A partial record is useless, since what follows refers to what
+             * is missing, so past the limit give up on it altogether. */
+            if (unproven && unproven.push({ chunk: chunk, data: nalData })
+                    > MAX_UNPROVEN)
+                unproven = null;
+
             return token;
 
         } catch (e) {
@@ -4342,6 +4429,7 @@ Guacamole.H264Decoder = function H264Decoder(display) {
             }
         }
 
+        unproven = null;
         pendingDecodes = 0;
         releaseHeldFrames();
 
@@ -4368,6 +4456,7 @@ Guacamole.H264Decoder = function H264Decoder(display) {
         decoder = null;
         configured = false;
         needsKeyFrame = false;
+        unproven = null;
 
         if (yuv444) {
             yuv444.destroy();
